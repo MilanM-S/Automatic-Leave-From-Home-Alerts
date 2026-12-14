@@ -1,3 +1,6 @@
+# These are the starting values. Once you save from the web UI's Settings page, the saved
+# settings (settings.json) take over and this file is only used for anything you haven't changed.
+
 [general]
 timezone       = "Europe/Amsterdam"
 lookahead_days = 14

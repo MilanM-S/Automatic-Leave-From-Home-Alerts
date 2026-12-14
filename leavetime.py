@@ -265,28 +265,52 @@ def write_ics(plans: list[Plan], path: str, alarm_lead_min: int):
 # --------------------------------------------------------------------------- #
 def load_profiles(cfg: dict) -> list[Profile]:
     g = cfg.get("defaults", {})
+
+    def num(p: dict, key: str, default: int) -> int:
+        v = p.get(key)
+        return default if v in (None, "") else int(v)
+
     out = []
-    for name, p in cfg["profiles"].items():          # TOML tables keep file order
+    for name, p in cfg["profiles"].items():          # dicts keep insertion order
         out.append(Profile(
             name=name,
             match=re.compile(p["match"]),
             destination=p["destination"],
-            origin=p.get("origin"),
-            buffer_min=p.get("buffer_min", g.get("buffer_min", 30)),
-            safety_min=p.get("safety_min", g.get("safety_min", 10)),
+            origin=p.get("origin") or None,
+            buffer_min=num(p, "buffer_min", g.get("buffer_min", 30)),
+            safety_min=num(p, "safety_min", g.get("safety_min", 10)),
         ))
     return out
 
 
-def load_config(path: str) -> dict:
+SETTINGS_FILE = "settings.json"
+
+
+def settings_path(config_path: str) -> str:
+    """Settings saved from the web UI live next to config.toml and override it."""
+    return os.path.join(os.path.dirname(os.path.abspath(config_path)), SETTINGS_FILE)
+
+
+def load_config(path: str, apply_env: bool = True) -> dict:
     with open(path, "rb") as f:
         cfg = tomllib.load(f)
-    # Secrets / deployment settings can come from the environment instead of the file
-    roster = cfg.setdefault("roster", {})
-    if os.environ.get("ROSTER_URL"):
-        roster["url"] = os.environ["ROSTER_URL"]
-    if os.environ.get("ROSTER_FILE"):
-        roster["file"] = os.environ["ROSTER_FILE"]
+    sp = settings_path(path)
+    if os.path.exists(sp):
+        with open(sp, encoding="utf-8") as f:
+            over = json.load(f)
+        for section in ("general", "home", "routing", "roster", "defaults"):
+            if section in over:
+                cfg.setdefault(section, {}).update(over[section])
+        if "profiles" in over:          # ordered list from the UI replaces the whole table
+            cfg["profiles"] = {p["name"]: {k: v for k, v in p.items() if k != "name"}
+                               for p in over["profiles"]}
+    for section in ("general", "home", "roster", "defaults"):
+        cfg.setdefault(section, {})
+    if apply_env:                       # secrets / deployment settings from the environment win
+        if os.environ.get("ROSTER_URL"):
+            cfg["roster"]["url"] = os.environ["ROSTER_URL"]
+        if os.environ.get("ROSTER_FILE"):
+            cfg["roster"]["file"] = os.environ["ROSTER_FILE"]
     return cfg
 
 

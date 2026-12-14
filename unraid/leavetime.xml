@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>leavetime</Name>
-  <Repository>ghcr.io/MilanM-S/Automatic-Leave-From-Home-Alerts:latest</Repository>
+  <Repository>ghcr.io/milanm-s/automatic-leave-from-home-alerts:latest</Repository>
   <Registry>https://github.com/MilanM-S/Automatic-Leave-From-Home-Alerts/pkgs/container/leavetime</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
