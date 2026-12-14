@@ -1,0 +1,36 @@
+[general]
+timezone       = "Europe/Amsterdam"
+lookahead_days = 14
+refresh_minutes = 15        # how often the server re-reads the roster
+ignore = []                 # regexes for events you never want listed as "not recognised"
+time_source    = "auto"     # where the report time comes from: "auto", "dtstart" or "description"
+alarm_lead_min = 0          # extra minutes BEFORE the leave time that the calendar alert fires
+
+[roster]
+url = "webcal://example.com/your-roster.ics"   # or set the ROSTER_URL env var (better: keeps it out of GitHub)
+
+[home]
+address = "Your street 1, 2930 Brasschaat, Belgium"
+
+[routing]
+provider    = "mock"                   # "mock" (offline test) or "google"
+api_key_env = "GOOGLE_MAPS_API_KEY"    # env var holding the key (google only)
+
+[defaults]
+buffer_min = 30    # time needed after driving: parking, bus, walking to the report desk
+safety_min = 10    # extra margin on top for traffic surprises
+
+# Profiles are checked top to bottom; the first whose regex matches the event title wins.
+# A named group (?P<ref>...) is used as the label (e.g. the flight number).
+
+[profiles.sim]                          # checked first so a sim never counts as a flight
+match       = '(?i)\b(LOE|LPC|OPC|recurrent|simulator|sim)\b'   # add more session titles here
+destination = "Simulator building address, Schiphol"
+buffer_min  = 10                        # no bus needed
+safety_min  = 10
+
+[profiles.flight]
+match       = '^Aanmelden\s+(?P<ref>\S+)'
+destination = "KLM Crew Center address, Schiphol"
+buffer_min  = 35                        # parking + bus to the building
+safety_min  = 10

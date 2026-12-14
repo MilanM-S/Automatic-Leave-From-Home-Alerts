@@ -1,0 +1,15 @@
+services:
+  leavetime:
+    image: ghcr.io/YOUR_GITHUB_USERNAME/leavetime:latest
+    container_name: leavetime
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./appdata/config:/config
+      - ./appdata/data:/data
+    environment:
+      TZ: Europe/Amsterdam
+      ROSTER_URL: "https://your-roster-link.ics"   # keeps the link out of GitHub
+      # GOOGLE_MAPS_API_KEY: "..."                 # needed when provider = "google"
+      # PUBLIC_URL: "https://leave.yourdomain.com" # so the subscribe link uses your domain
