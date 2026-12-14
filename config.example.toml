@@ -2,16 +2,16 @@
 # settings (settings.json) take over and this file is only used for anything you haven't changed.
 
 [general]
-timezone       = "Europe/Amsterdam"
-lookahead_days = 14
+timezone        = "Europe/Amsterdam"
+lookahead_days  = 14
 refresh_minutes = 15        # how often the server re-reads the roster
-ignore = []                 # regexes for events you never want listed as "not recognised"
-time_source    = "auto"     # where the report time comes from: "auto", "dtstart" or "description"
-round_minutes = 5          # round the leave time DOWN to this many minutes (1 = exact)
-alarm_lead_min = 0          # extra minutes BEFORE the leave time that the calendar alert fires
+round_minutes   = 5         # round times DOWN to this many minutes (1 = exact)
+alarm_lead_min  = 0         # extra minutes BEFORE the leave time that the calendar alert fires
+time_source     = "auto"    # where the report time comes from: "auto", "dtstart" or "description"
+ignore          = []        # regexes for events you never want listed as "not recognised"
 
 [roster]
-url = "webcal://example.com/your-roster.ics"   # or set the ROSTER_URL env var (better: keeps it out of GitHub)
+url = "webcal://example.com/your-roster.ics"   # or set the ROSTER_URL env var (keeps it out of GitHub)
 
 [home]
 address = "Your street 1, 2930 Brasschaat, Belgium"
@@ -24,17 +24,26 @@ api_key_env = "GOOGLE_MAPS_API_KEY"    # env var holding the key (google only)
 buffer_min = 30    # time needed after driving: parking, bus, walking to the report desk
 safety_min = 10    # extra margin on top for traffic surprises
 
-# Profiles are checked top to bottom; the first whose regex matches the event title wins.
-# A named group (?P<ref>...) is used as the label (e.g. the flight number).
+[wake]
+time     = "08:30"   # your usual wake-up time on days off (empty = only show "start getting ready")
+wake_min = 15        # minutes from the alarm until you can start getting ready
+ready_min = 45       # minutes from starting to get ready until you walk out the door
 
-[profiles.sim]                          # checked first so a sim never counts as a flight
-match       = '(?i)\b(LOE|LPC|OPC|recurrent|simulator|sim)\b'   # add more session titles here
+# Duty types are checked top to bottom; the first one whose keywords match the event title wins.
+#   mode = "contains" -> the title contains any keyword
+#   mode = "starts"   -> the title starts with a keyword (label_after = true shows the next word as a label)
+
+[profiles.sim]                       # checked first so a sim never counts as a flight
+keywords    = ["LOE", "LPC", "OPC", "recurrent", "simulator", "sim"]
+mode        = "contains"
 destination = "Simulator building address, Schiphol"
-buffer_min  = 10                        # no bus needed
+buffer_min  = 10                     # no bus needed
 safety_min  = 10
 
 [profiles.flight]
-match       = '^Aanmelden\s+(?P<ref>\S+)'
+keywords    = ["Aanmelden"]
+mode        = "starts"
+label_after = true
 destination = "KLM Crew Center address, Schiphol"
-buffer_min  = 35                        # parking + bus to the building
+buffer_min  = 35                     # parking + bus to the building
 safety_min  = 10

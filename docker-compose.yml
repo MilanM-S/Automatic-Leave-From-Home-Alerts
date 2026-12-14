@@ -1,7 +1,7 @@
 services:
   leavetime:
-    image: ghcr.io/MilanM-S/Automatic-Leave-From-Home-Alerts:latest
-    container_name: Automatic-Leave-From-Home-Alerts
+    image: ghcr.io/YOUR_GITHUB_USERNAME/leavetime:latest
+    container_name: leavetime
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -10,6 +10,7 @@ services:
       - ./appdata/data:/data
     environment:
       TZ: Europe/Amsterdam
+      # LEAVETIME_PASSWORD: "choose-a-password"     # optional; otherwise one is generated and shown in the log
       ROSTER_URL: "https://your-roster-link.ics"   # keeps the link out of GitHub
       # GOOGLE_MAPS_API_KEY: "..."                 # needed when provider = "google"
       # PUBLIC_URL: "https://leave.yourdomain.com" # so the subscribe link uses your domain

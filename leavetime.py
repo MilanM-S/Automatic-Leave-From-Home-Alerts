@@ -62,6 +62,15 @@ class Unmatched:
     start: datetime
 
 
+@dataclass
+class RouteInfo:
+    """A driving route with expected traffic. segments = [(speed, [(lat, lng), ...]), ...]
+    where speed is NORMAL, SLOW, TRAFFIC_JAM or UNKNOWN."""
+    duration: timedelta
+    distance_m: int
+    segments: list
+
+
 # --------------------------------------------------------------------------- #
 # Roster parsing
 # --------------------------------------------------------------------------- #
@@ -140,23 +149,58 @@ def extract_duties(cal: Calendar, profiles: list[Profile], tz: ZoneInfo,
 # --------------------------------------------------------------------------- #
 # Traffic providers: duration(origin, destination, depart_at) -> timedelta
 # --------------------------------------------------------------------------- #
+def decode_polyline(encoded: str) -> list[tuple[float, float]]:
+    """Decode a Google encoded polyline into [(lat, lng), ...]."""
+    pts, i, lat, lng = [], 0, 0, 0
+    while i < len(encoded):
+        for axis in (0, 1):
+            shift = result = 0
+            while True:
+                b = ord(encoded[i]) - 63
+                i += 1
+                result |= (b & 0x1F) << shift
+                shift += 5
+                if b < 0x20:
+                    break
+            delta = ~(result >> 1) if result & 1 else result >> 1
+            if axis == 0:
+                lat += delta
+            else:
+                lng += delta
+        pts.append((lat / 1e5, lng / 1e5))
+    return pts
+
+
 class MockProvider:
     """Offline fake: 85 min base, +25 in weekday rush hours. For testing only."""
+    demo = True
+    _DEMO = [(51.289, 4.497), (51.22, 4.40), (51.35, 4.42), (51.59, 4.78), (51.75, 4.62),
+             (51.92, 4.48), (52.08, 4.31), (52.20, 4.53), (52.31, 4.76)]
+
     def duration(self, origin: str, dest: str, depart: datetime) -> timedelta:
         base = 85
         if depart.weekday() < 5 and (6 <= depart.hour < 9 or 16 <= depart.hour < 19):
             base += 25
         return timedelta(minutes=base)
 
+    def route(self, origin: str, dest: str, depart: datetime) -> RouteInfo:
+        rush = depart.weekday() < 5 and (6 <= depart.hour < 9 or 16 <= depart.hour < 19)
+        speeds = ["NORMAL"] * 8
+        if rush:
+            speeds[3], speeds[5], speeds[6] = "SLOW", "TRAFFIC_JAM", "SLOW"
+        segs = [(speeds[i], [self._DEMO[i], self._DEMO[i + 1]]) for i in range(8)]
+        return RouteInfo(self.duration(origin, dest, depart), 160_000, segs)
+
 
 class GoogleRoutesProvider:
     """Google Routes API (computeRoutes) with live/predicted traffic."""
+    demo = False
     URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
 
     def __init__(self, api_key: str):
         self.key = api_key
 
-    def duration(self, origin: str, dest: str, depart: datetime) -> timedelta:
+    def _post(self, origin: str, dest: str, depart: datetime, mask: str, extra: dict | None = None) -> dict:
         now = datetime.now(timezone.utc)
         depart_utc = max(depart.astimezone(timezone.utc), now + timedelta(seconds=30))
         body = {
@@ -165,15 +209,38 @@ class GoogleRoutesProvider:
             "travelMode": "DRIVE",
             "routingPreference": "TRAFFIC_AWARE_OPTIMAL",
             "departureTime": depart_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            **(extra or {}),
         }
         req = urllib.request.Request(
             self.URL, data=json.dumps(body).encode(), method="POST",
             headers={"Content-Type": "application/json",
                      "X-Goog-Api-Key": self.key,
-                     "X-Goog-FieldMask": "routes.duration"})
+                     "X-Goog-FieldMask": mask})
         with urllib.request.urlopen(req, timeout=30) as r:
-            secs = int(json.load(r)["routes"][0]["duration"].rstrip("s"))
-        return timedelta(seconds=secs)
+            return json.load(r)
+
+    def duration(self, origin: str, dest: str, depart: datetime) -> timedelta:
+        data = self._post(origin, dest, depart, "routes.duration")
+        return timedelta(seconds=int(data["routes"][0]["duration"].rstrip("s")))
+
+    def route(self, origin: str, dest: str, depart: datetime) -> RouteInfo:
+        data = self._post(
+            origin, dest, depart,
+            "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,"
+            "routes.travelAdvisory.speedReadingIntervals",
+            {"extraComputations": ["TRAFFIC_ON_POLYLINE"]})
+        r = data["routes"][0]
+        pts = decode_polyline(r["polyline"]["encodedPolyline"])
+        intervals = r.get("travelAdvisory", {}).get("speedReadingIntervals", [])
+        if intervals:
+            segs = []
+            for iv in intervals:
+                a, b = iv.get("startPolylinePointIndex", 0), iv.get("endPolylinePointIndex", len(pts) - 1)
+                label = iv.get("speed", "UNKNOWN")
+                segs.append((label if label in ("NORMAL", "SLOW", "TRAFFIC_JAM") else "UNKNOWN", pts[a:b + 1]))
+        else:
+            segs = [("UNKNOWN", pts)]
+        return RouteInfo(timedelta(seconds=int(r["duration"].rstrip("s"))), int(r.get("distanceMeters", 0)), segs)
 
 
 def make_provider(cfg: dict):
@@ -207,6 +274,40 @@ def solve_departure(provider, origin: str, dest: str, arrive_by: datetime):
     return arrive_by - dur, dur
 
 
+def floor_round(dt: datetime, step: int) -> datetime:
+    """Drop seconds, then round DOWN to a multiple of `step` minutes (step <= 1 = exact)."""
+    dt = dt.replace(second=0, microsecond=0)
+    if step > 1:
+        dt -= timedelta(minutes=(dt.hour * 60 + dt.minute) % step)
+    return dt
+
+
+WAKE_DEFAULTS = {"time": "08:30", "wake_min": 15, "ready_min": 45}
+
+
+def wake_advice(leave: datetime, wake_time: str | None, wake_min: int, ready_min: int,
+                round_min: int = 1) -> dict:
+    """
+    start = leave - ready_min                       (when you must start getting ready)
+    You count as 'awake and able to start' at: usual wake-up time + wake_min.
+    - start is at/after that moment  -> no alarm needed: "Start getting ready at <start>"
+    - start is earlier               -> alarm = start - wake_min: "Set alarm at <alarm>"
+    So the usual wake-up time is never trusted until the full wake-up time has passed.
+    """
+    start = floor_round(leave - timedelta(minutes=ready_min), round_min)
+    adv = {"kind": "start", "start": start, "alarm": None}
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", wake_time or "")
+    if m:
+        try:
+            usual = leave.replace(hour=int(m[1]), minute=int(m[2]), second=0, microsecond=0)
+        except ValueError:
+            return adv
+        if start < usual + timedelta(minutes=wake_min):
+            adv["kind"] = "alarm"
+            adv["alarm"] = floor_round(start - timedelta(minutes=wake_min), round_min)
+    return adv
+
+
 def fmt_duration(minutes: int) -> str:
     """85 -> '1 h 25 min', 120 -> '2 h', 45 -> '45 min'."""
     h, m = divmod(int(minutes), 60)
@@ -220,9 +321,7 @@ def plan_duty(duty: Duty, home: str, provider, round_min: int = 1) -> Plan:
     p = duty.profile
     arrive_by = duty.report - timedelta(minutes=p.buffer_min + p.safety_min)
     leave, dur = solve_departure(provider, p.origin or home, p.destination, arrive_by)
-    leave = leave.replace(second=0, microsecond=0)
-    if round_min > 1:
-        leave -= timedelta(minutes=(leave.hour * 60 + leave.minute) % round_min)
+    leave = floor_round(leave, round_min)
     return Plan(duty, leave, round(dur.total_seconds() / 60))
 
 
@@ -274,6 +373,32 @@ def write_ics(plans: list[Plan], path: str, alarm_lead_min: int):
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
+def build_pattern(p: dict) -> re.Pattern:
+    """
+    A profile recognises events either by simple keywords (friendly) or by a custom regex.
+      keywords    = ["LOE", "LPC"]
+      mode        = "contains" (default) or "starts"
+      label_after = true  -> with mode "starts", the next word becomes the label (flight number)
+    """
+    kws = sorted({k.strip() for k in p.get("keywords", []) if k and k.strip()}, key=len, reverse=True)
+    if not kws:
+        return re.compile(p["match"])
+
+    def word(k: str) -> str:            # whole words only, so "sim" does not match "simple"
+        pre = r"(?<!\w)" if re.match(r"\w", k[0]) else ""
+        post = r"(?!\w)" if re.match(r"\w", k[-1]) else ""
+        return pre + re.escape(k) + post
+
+    alt = "|".join(word(k) for k in kws)
+    if p.get("mode", "contains") == "starts":
+        pat = r"^\s*(?:" + alt + r")"
+        if p.get("label_after"):
+            pat += r"(?:\s+(?P<ref>\S+))?"
+    else:
+        pat = "(?:" + alt + ")"
+    return re.compile(pat, re.IGNORECASE)
+
+
 def load_profiles(cfg: dict) -> list[Profile]:
     g = cfg.get("defaults", {})
 
@@ -285,7 +410,7 @@ def load_profiles(cfg: dict) -> list[Profile]:
     for name, p in cfg["profiles"].items():          # dicts keep insertion order
         out.append(Profile(
             name=name,
-            match=re.compile(p["match"]),
+            match=build_pattern(p),
             destination=p["destination"],
             origin=p.get("origin") or None,
             buffer_min=num(p, "buffer_min", g.get("buffer_min", 30)),
@@ -309,13 +434,13 @@ def load_config(path: str, apply_env: bool = True) -> dict:
     if os.path.exists(sp):
         with open(sp, encoding="utf-8") as f:
             over = json.load(f)
-        for section in ("general", "home", "routing", "roster", "defaults"):
+        for section in ("general", "home", "routing", "roster", "defaults", "wake"):
             if section in over:
                 cfg.setdefault(section, {}).update(over[section])
         if "profiles" in over:          # ordered list from the UI replaces the whole table
             cfg["profiles"] = {p["name"]: {k: v for k, v in p.items() if k != "name"}
                                for p in over["profiles"]}
-    for section in ("general", "home", "roster", "defaults"):
+    for section in ("general", "home", "roster", "defaults", "wake"):
         cfg.setdefault(section, {})
     if apply_env:                       # secrets / deployment settings from the environment win
         if os.environ.get("ROSTER_URL"):
