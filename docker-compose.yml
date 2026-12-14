@@ -1,7 +1,7 @@
 services:
   leavetime:
-    image: ghcr.io/YOUR_GITHUB_USERNAME/leavetime:latest
-    container_name: leavetime
+    image: ghcr.io/MilanM-S/Automatic-Leave-From-Home-Alerts:latest
+    container_name: Automatic-Leave-From-Home-Alerts
     restart: unless-stopped
     ports:
       - "8080:8080"
