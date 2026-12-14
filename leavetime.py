@@ -207,11 +207,22 @@ def solve_departure(provider, origin: str, dest: str, arrive_by: datetime):
     return arrive_by - dur, dur
 
 
-def plan_duty(duty: Duty, home: str, provider) -> Plan:
+def fmt_duration(minutes: int) -> str:
+    """85 -> '1 h 25 min', 120 -> '2 h', 45 -> '45 min'."""
+    h, m = divmod(int(minutes), 60)
+    if h == 0:
+        return f"{m} min"
+    return f"{h} h" if m == 0 else f"{h} h {m} min"
+
+
+def plan_duty(duty: Duty, home: str, provider, round_min: int = 1) -> Plan:
+    """round_min: round the leave time DOWN to this many minutes (1 = exact minute)."""
     p = duty.profile
     arrive_by = duty.report - timedelta(minutes=p.buffer_min + p.safety_min)
     leave, dur = solve_departure(provider, p.origin or home, p.destination, arrive_by)
     leave = leave.replace(second=0, microsecond=0)
+    if round_min > 1:
+        leave -= timedelta(minutes=(leave.hour * 60 + leave.minute) % round_min)
     return Plan(duty, leave, round(dur.total_seconds() / 60))
 
 
@@ -219,11 +230,11 @@ def plan_duty(duty: Duty, home: str, provider) -> Plan:
 # Output
 # --------------------------------------------------------------------------- #
 def print_plans(plans: list[Plan]):
-    print(f"{'Leave home':<17} {'Report':<7} {'Drive':>6}  {'Type':<7} Duty")
-    print("-" * 70)
+    print(f"{'Leave home':<17} {'Report':<7} {'Drive':<10} {'Type':<7} Duty")
+    print("-" * 72)
     for pl in plans:
         d = pl.duty
-        print(f"{pl.leave:%a %d %b %H:%M}   {d.report:%H:%M}  {pl.drive_min:>4}m  "
+        print(f"{pl.leave:%a %d %b %H:%M}   {d.report:%H:%M}   {fmt_duration(pl.drive_min):<10} "
               f"{d.profile.name:<7} {d.title}")
 
 
@@ -245,7 +256,7 @@ def build_ics(plans: list[Plan], alarm_lead_min: int = 0, refresh_min: int = 30)
         ev.add("DTEND", pl.leave + timedelta(minutes=15))
         ev.add("DTSTAMP", datetime.now(timezone.utc))
         ev.add("DESCRIPTION",
-               f"Report {d.report:%H:%M} - {d.title}\nDrive estimate: {pl.drive_min} min")
+               f"Report {d.report:%H:%M} - {d.title}\nDrive estimate: {fmt_duration(pl.drive_min)}")
         alarm = Alarm()
         alarm.add("ACTION", "DISPLAY")
         alarm.add("DESCRIPTION", "Leave home")
@@ -337,7 +348,8 @@ def main():
                                        g.get("time_source", "auto"), compile_ignore(cfg))
     provider = make_provider(cfg.get("routing", {}))
 
-    plans = [plan_duty(d, cfg["home"]["address"], provider) for d in duties]
+    plans = [plan_duty(d, cfg["home"]["address"], provider, int(g.get("round_minutes", 5)))
+             for d in duties]
     if plans:
         print_plans(plans)
     else:

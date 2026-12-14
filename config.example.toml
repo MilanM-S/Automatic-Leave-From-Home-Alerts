@@ -7,6 +7,7 @@ lookahead_days = 14
 refresh_minutes = 15        # how often the server re-reads the roster
 ignore = []                 # regexes for events you never want listed as "not recognised"
 time_source    = "auto"     # where the report time comes from: "auto", "dtstart" or "description"
+round_minutes = 5          # round the leave time DOWN to this many minutes (1 = exact)
 alarm_lead_min = 0          # extra minutes BEFORE the leave time that the calendar alert fires
 
 [roster]

@@ -75,6 +75,7 @@ def refresh() -> None:
             state.tz = tz
             state.alarm_lead = g.get("alarm_lead_min", 0)
             state.refresh_min = g.get("refresh_minutes", 15)
+            round_min = int(g.get("round_minutes", 5))
 
             roster = cfg.get("roster", {})
             cal = lt.load_roster(roster.get("url"), roster.get("file"))
@@ -92,13 +93,13 @@ def refresh() -> None:
 
         plans, new_cache, problems = [], {}, []
         for d in duties:
-            key = (d.profile.name, d.profile.destination, home, d.report.isoformat())
+            key = (d.profile.name, d.profile.destination, home, round_min, d.report.isoformat())
             hit = state.cache.get(key)
             if hit and now - hit[0] < recompute_after(d.report, now):
                 computed_at, plan = hit
             else:
                 try:
-                    plan, computed_at = lt.plan_duty(d, home, provider), now
+                    plan, computed_at = lt.plan_duty(d, home, provider, round_min), now
                 except Exception as e:               # routing problem: fall back to last result
                     problems.append(f"{d.title}: {e}")
                     if not hit:
@@ -184,7 +185,8 @@ def plans_json(token: str):
         "error": state.error,
         "plans": [{"type": p.duty.profile.name, "title": p.duty.title, "ref": p.duty.ref,
                    "report": p.duty.report.isoformat(), "leave": p.leave.isoformat(),
-                   "drive_min": p.drive_min} for p in state.plans],
+                   "drive_min": p.drive_min, "drive": lt.fmt_duration(p.drive_min)}
+                  for p in state.plans],
         "unmatched": [{"title": u.title, "start": u.start.isoformat()} for u in state.unmatched],
     })
 
@@ -260,10 +262,8 @@ def esc(x) -> str:
 
 def fmt_in(delta: timedelta) -> str:
     mins = int(delta.total_seconds() // 60)
-    if mins < 60:
-        return f"{mins} min"
     if mins < 48 * 60:
-        return f"{mins // 60} h {mins % 60:02d} min"
+        return lt.fmt_duration(mins)
     return f"{mins // 1440} days"
 
 
@@ -296,13 +296,13 @@ def render_page(request: Request) -> str:
 <p class="time">{nxt.leave:%H:%M}</p>
 <p class="what">Leave home &middot; {sub}</p>
 <p class="sub">Report {d.report:%H:%M} &middot; {esc(d.ref if d.profile.name == 'flight' else d.title)}
-&middot; {nxt.drive_min} min drive</p></section>"""
+&middot; {lt.fmt_duration(nxt.drive_min)} drive</p></section>"""
         rows = ""
         for p in upcoming[1:]:
             dd = p.duty
             label = f"Flight {esc(dd.ref)}" if dd.profile.name == "flight" else esc(dd.title)
             rows += (f'<li><div><div class="t">{p.leave:%H:%M}</div><div class="d">{p.leave:%a %d %b}</div></div>'
-                     f'<div>{label}<div class="m">Report {dd.report:%H:%M} &middot; {p.drive_min} min drive</div></div></li>')
+                     f'<div>{label}<div class="m">Report {dd.report:%H:%M} &middot; {lt.fmt_duration(p.drive_min)} drive</div></div></li>')
         later = f'<h2>Later</h2><ul class="list">{rows}</ul>' if rows else ""
     else:
         hero = '<section class="hero"><p class="what">No duties found in the coming days.</p></section>'
@@ -341,6 +341,7 @@ def render_page(request: Request) -> str:
 TIME_SOURCES = [("auto", "Calendar start time, otherwise the event text"),
                 ("dtstart", "Calendar start time only"),
                 ("description", "Event text only (Date: and Time: lines)")]
+ROUND_OPTIONS = [(1, "Don't round (exact minute)"), (5, "5 minutes"), (10, "10 minutes"), (15, "15 minutes")]
 PROVIDERS = [("mock", "Test mode (simulated traffic)"), ("google", "Google Maps (real traffic)")]
 
 
@@ -351,6 +352,7 @@ def settings_from_cfg(cfg: dict) -> dict:
                     "lookahead_days": g.get("lookahead_days", 14),
                     "refresh_minutes": g.get("refresh_minutes", 15),
                     "alarm_lead_min": g.get("alarm_lead_min", 0),
+                    "round_minutes": g.get("round_minutes", 5),
                     "time_source": g.get("time_source", "auto"),
                     "ignore": list(g.get("ignore", []))},
         "home": {"address": cfg.get("home", {}).get("address", "")},
@@ -392,6 +394,11 @@ def parse_form(f: dict, keep_url: str | None):
     provider = one("provider")
     if provider not in dict(PROVIDERS):
         errors.append("Choose a traffic source.")
+    rnd = one("round_minutes")
+    if rnd in {str(k) for k, _ in ROUND_OPTIONS}:
+        rnd = int(rnd)
+    else:
+        errors.append("Choose how to round the leave time.")
     home = one("home")
     if not home:
         errors.append("Home address is required.")
@@ -441,6 +448,7 @@ def parse_form(f: dict, keep_url: str | None):
                     "lookahead_days": num("Days to look ahead", one("lookahead_days"), 1, 90),
                     "refresh_minutes": num("Roster check interval", one("refresh_minutes"), 1, 1440),
                     "alarm_lead_min": num("Alert lead time", one("alarm_lead_min"), 0, 600),
+                    "round_minutes": rnd,
                     "time_source": time_source, "ignore": ignore},
         "home": {"address": home},
         "routing": {"provider": provider},
@@ -471,7 +479,7 @@ def render_settings(s: dict, errors: list[str] | None = None) -> str:
         return f'<label class="f"><span>{label}</span><input name="{name}" value="{esc(value)}" {extra}>{h}</label>'
 
     def select(label, name, options, current, help=""):
-        opts = "".join(f'<option value="{k}"{" selected" if k == current else ""}>{esc(v)}</option>' for k, v in options)
+        opts = "".join(f'<option value="{k}"{" selected" if str(k) == str(current) else ""}>{esc(v)}</option>' for k, v in options)
         h = f"<small>{help}</small>" if help else ""
         return f'<label class="f"><span>{label}</span><select name="{name}">{opts}</select>{h}</label>'
 
@@ -527,6 +535,8 @@ def render_settings(s: dict, errors: list[str] | None = None) -> str:
 <div class="pair">{field("Default buffer after driving (min)", "buffer_min", d["buffer_min"], "Parking, bus, walking to the report desk", num)}
 {field("Default safety margin (min)", "safety_min", d["safety_min"], "Extra time for traffic surprises", num)}</div>
 {field("Alert lead time (min)", "alarm_lead_min", g["alarm_lead_min"], "Minutes before the leave time that the calendar alert goes off. 0 alerts at the leave time.", num)}
+{select("Round the leave time down to", "round_minutes", ROUND_OPTIONS, g["round_minutes"],
+        "Rounds down, so you never leave later than calculated. Drive times stay exact.")}
 <h2>Duty types</h2>
 <p style="color:var(--mute);margin:0 0 14px">Events are checked from top to bottom and the first match wins, so keep specific types such as the simulator above general ones. Empty buffer fields use the defaults above.</p>
 {cards}
