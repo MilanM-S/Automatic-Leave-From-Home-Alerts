@@ -2,3 +2,4 @@ icalendar
 tzdata
 fastapi
 uvicorn
+pywebpush

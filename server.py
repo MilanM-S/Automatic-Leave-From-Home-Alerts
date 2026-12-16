@@ -6,12 +6,15 @@ leavetime web service.
   /login, /logout     password login (signed cookie)
   /api/plans.json     data as JSON            (signed in)
   /api/route.json     route + traffic for the map (signed in)
+  /api/push/*         device subscriptions and test notification (signed in)
   /<token>/leave.ics  calendar feed for your iPhone (secret link, no login needed)
+  /manifest.webmanifest, /sw.js, /static/*   the installable app and its notification handler
   /healthz            liveness check
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
 import shutil
@@ -22,19 +25,23 @@ from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 import leavetime as lt
+import notify
 import pages
 import settings as sf
 from auth import SESSION_DAYS, Auth
+from push import Push, valid_subscription
 
 CONFIG_PATH = os.environ.get("LEAVETIME_CONFIG", "/config/config.toml")
 DATA_DIR = os.environ.get("LEAVETIME_DATA", "/data")
 COOKIE = "lt_session"
 
 auth: Auth | None = None
+push: Push | None = None
 FEED_TOKEN = ""
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 
 # --------------------------------------------------------------------------- #
@@ -52,6 +59,8 @@ class State:
         self.round_min = 5
         self.mock = False
         self.wake = dict(lt.WAKE_DEFAULTS)
+        self.notify = dict(lt.NOTIFY_DEFAULTS)
+        self.sent: dict = {}
         self.provider = None
         self.home = ""
         self.cache: dict = {}          # key -> (computed_at, Plan)
@@ -87,6 +96,8 @@ def refresh() -> None:
             state.round_min = round_min
             w = {**lt.WAKE_DEFAULTS, **cfg.get("wake", {})}
             state.wake = {"time": w["time"] or "", "wake_min": int(w["wake_min"]), "ready_min": int(w["ready_min"])}
+
+            state.notify = {**lt.NOTIFY_DEFAULTS, **cfg.get("notify", {})}
 
             roster = cfg.get("roster", {})
             cal = lt.load_roster(roster.get("url"), roster.get("file"))
@@ -133,6 +144,30 @@ async def refresh_loop():
     while True:
         await asyncio.to_thread(refresh)
         await asyncio.sleep(max(1, state.refresh_min) * 60)
+
+
+def notify_tick() -> None:
+    """Send any notifications that have become due. Runs every 30 seconds."""
+    n = state.notify
+    if not n.get("enabled") or push is None or not push.subs or not state.plans:
+        return
+    now = datetime.now(state.tz)
+    before = json.dumps(state.sent, sort_keys=True)
+    msgs = notify.evaluate(upcoming_items(now), now, n, state.sent)
+    if json.dumps(state.sent, sort_keys=True) != before:
+        notify.save_state(os.path.join(DATA_DIR, "notify_state.json"), state.sent)
+    for m in msgs:
+        result = push.send_all({"title": m.title, "body": m.body, "tag": m.tag, "url": m.url}, ttl=m.ttl)
+        print(f"Notification “{m.title}”: {result}", flush=True)
+
+
+async def notify_loop():
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await asyncio.to_thread(notify_tick)
+        except Exception as e:
+            print(f"Notification check failed: {e}", flush=True)
 
 
 def upcoming_items(now: datetime) -> list[dict]:
@@ -185,7 +220,7 @@ def load_feed_token() -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global auth, FEED_TOKEN
+    global auth, push, FEED_TOKEN
     if not os.path.exists(CONFIG_PATH):
         os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
         shutil.copy(os.path.join(os.path.dirname(__file__), "config.example.toml"), CONFIG_PATH)
@@ -198,9 +233,14 @@ async def lifespan(_app: FastAPI):
         print(f"  Your password is: {auth.generated}", flush=True)
         print("  (shown once. Change it in Settings after signing in.)", flush=True)
         print("=" * 60, flush=True)
-    task = asyncio.create_task(refresh_loop())
+    public = os.environ.get("PUBLIC_URL", "")
+    subject = os.environ.get("VAPID_SUBJECT") or (public if public.startswith("https://") else "mailto:admin@example.com")
+    push = Push(DATA_DIR, subject)
+    state.sent = notify.load_state(os.path.join(DATA_DIR, "notify_state.json"))
+    tasks = [asyncio.create_task(refresh_loop()), asyncio.create_task(notify_loop())]
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -337,7 +377,8 @@ def settings_context(s: dict, errors: list[str] | None) -> str:
                 else f"No Google Maps key found. Add it as the {key_env} variable on the container.")
     return pages.settings_page(s, errors, env_url=bool(os.environ.get("ROSTER_URL")),
                                has_url=bool(cfg.get("roster", {}).get("url")),
-                               key_note=pages.esc(key_note), can_change_pw=auth.can_change)
+                               key_note=pages.esc(key_note), can_change_pw=auth.can_change,
+                               push_key=push.public_key, devices=len(push.subs))
 
 
 @app.get("/settings", response_class=HTMLResponse)
@@ -385,6 +426,69 @@ async def settings_save(request: Request):
     if new_pw:
         start_session(resp, request)                      # old sessions stop working, so re-issue ours
     return resp
+
+
+# --------------------------------------------------------------------------- #
+# Installable app + push notifications
+# --------------------------------------------------------------------------- #
+@app.get("/manifest.webmanifest")
+def manifest():
+    data = {"name": "Leave for work", "short_name": "Leave", "start_url": "/", "scope": "/",
+            "display": "standalone", "background_color": "#0d1824", "theme_color": "#0d1824",
+            "icons": [{"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                      {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"}]}
+    return Response(json.dumps(data), media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+def service_worker():
+    return Response(pages.SW_JS, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/static/{name}")
+def static_file(name: str):
+    if name not in ("icon-180.png", "icon-192.png", "icon-512.png"):
+        raise HTTPException(404)
+    return FileResponse(os.path.join(STATIC_DIR, name), media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.post("/api/push/subscribe")
+async def push_subscribe(request: Request):
+    if not logged_in(request):
+        return JSONResponse({"error": "Not signed in"}, 401)
+    try:
+        sub = (await request.json()).get("subscription", {})
+    except ValueError:
+        sub = {}
+    if not valid_subscription(sub):
+        return JSONResponse({"error": "That device could not be registered."}, 400)
+    push.add(sub)
+    return JSONResponse({"devices": len(push.subs)})
+
+
+@app.post("/api/push/unsubscribe")
+async def push_unsubscribe(request: Request):
+    if not logged_in(request):
+        return JSONResponse({"error": "Not signed in"}, 401)
+    try:
+        endpoint = (await request.json()).get("endpoint", "")
+    except ValueError:
+        endpoint = ""
+    push.remove(endpoint)
+    return JSONResponse({"devices": len(push.subs)})
+
+
+@app.post("/api/push/test")
+async def push_test(request: Request):
+    if not logged_in(request):
+        return JSONResponse({"error": "Not signed in"}, 401)
+    if not push.subs:
+        return JSONResponse({"sent": 0, "error": "no device is turned on yet"})
+    result = await asyncio.to_thread(
+        push.send_all, {"title": "Leave for work", "body": "Notifications are working on this device.",
+                        "tag": "test", "url": "/"}, 300)
+    return JSONResponse(result)
 
 
 @app.get("/{token}/")

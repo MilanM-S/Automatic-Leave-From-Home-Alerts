@@ -90,6 +90,13 @@ fieldset.pcard{border:1px solid var(--line);border-radius:8px;padding:14px 16px 
 .savebar{margin-top:28px;display:flex;gap:16px;align-items:center}
 .errs{margin:6px 0 0;padding-left:20px}
 .lead{color:var(--mute);margin:0 0 14px}
+.check{display:flex;gap:12px;align-items:flex-start;margin:0 0 14px;cursor:pointer}
+.check input{width:22px;height:22px;margin:2px 0 0;flex:none;accent-color:var(--accent)}
+.check span{font-weight:600}
+.check small{display:block;color:var(--mute);font-size:.85rem;font-weight:400}
+#pushbox p{margin:0 0 10px}#pushbox .mute{color:var(--mute);font-size:.88rem}
+#pushbox button{margin:0 8px 8px 0}
+[hidden]{display:none!important}
 """
 
 CLOSE_MENU_JS = """<script>document.addEventListener('click',function(e){var m=document.querySelector('.menu');
@@ -146,6 +153,71 @@ GEAR = ('<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="cur
         'a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>')
 
 
+SW_JS = """self.addEventListener('install',function(){self.skipWaiting();});
+self.addEventListener('activate',function(e){e.waitUntil(self.clients.claim());});
+self.addEventListener('push',function(e){
+  var d={};try{d=e.data.json();}catch(x){d={body:e.data?e.data.text():''};}
+  var o={body:d.body||'',icon:'/static/icon-192.png',badge:'/static/icon-192.png',data:{url:d.url||'/'}};
+  if(d.tag){o.tag=d.tag;o.renotify=true;}
+  e.waitUntil(self.registration.showNotification(d.title||'Leave for work',o));
+});
+self.addEventListener('notificationclick',function(e){
+  e.notification.close();
+  var url=(e.notification.data&&e.notification.data.url)||'/';
+  e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(function(list){
+    for(var i=0;i<list.length;i++){if('focus' in list[i]){return list[i].focus();}}
+    return self.clients.openWindow(url);
+  }));
+});
+"""
+
+PUSH_JS = """<script>
+(function(){
+var box=document.getElementById('pushbox');if(!box)return;
+var $=function(i){return document.getElementById(i);};
+var stateEl=$('pushstate'),noteEl=$('pushnote'),bEnable=$('pushenable'),bTest=$('pushtest'),bDisable=$('pushdisable');
+var ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+var standalone=navigator.standalone===true||window.matchMedia('(display-mode: standalone)').matches;
+var supported='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+function key(s){var p='='.repeat((4-s.length%4)%4),b=(s+p).replace(/-/g,'+').replace(/_/g,'/'),r=atob(b),o=new Uint8Array(r.length);for(var i=0;i<r.length;i++)o[i]=r.charCodeAt(i);return o;}
+function post(u,b){return fetch(u,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(function(r){return r.json();});}
+function show(on){[bEnable,bTest,bDisable].forEach(function(b){b.hidden=on.indexOf(b)<0;});}
+async function current(){var reg=await navigator.serviceWorker.getRegistration('/');return reg?reg.pushManager.getSubscription():null;}
+async function update(){
+  show([]);
+  if(!supported){
+    stateEl.textContent=ios&&!standalone?'To get notifications, add this page to your Home Screen first.':'This browser does not support push notifications.';
+    if(ios&&!standalone)noteEl.textContent='In Safari tap the Share button, choose Add to Home Screen, then open Leave from your Home Screen, sign in again and come back to this page.';
+    return;}
+  if(Notification.permission==='denied'){stateEl.textContent='Notifications are blocked for this app. Allow them in iPhone Settings, Notifications.';return;}
+  var sub=await current(),n=parseInt(box.dataset.devices||'0',10);
+  if(sub){stateEl.textContent='Notifications are on for this device.'+(n>1?' ('+n+' devices in total)':'');show([bTest,bDisable]);}
+  else{stateEl.textContent='Notifications are off for this device.'+(n>0?' ('+n+' other device'+(n>1?'s are':' is')+' turned on)':'');show([bEnable]);}
+}
+bEnable.addEventListener('click',async function(){
+  noteEl.textContent='';
+  try{
+    var perm=await Notification.requestPermission();
+    if(perm!=='granted'){await update();return;}
+    var reg=await navigator.serviceWorker.register('/sw.js');await navigator.serviceWorker.ready;
+    var sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key(box.dataset.key)});
+    var r=await post('/api/push/subscribe',{subscription:sub.toJSON()});
+    if(r.error)noteEl.textContent=r.error;else box.dataset.devices=r.devices;
+  }catch(e){noteEl.textContent='Could not turn on notifications: '+e.message;}
+  update();});
+bTest.addEventListener('click',async function(){
+  noteEl.textContent='Sending…';
+  try{var r=await post('/api/push/test');
+    noteEl.textContent=r.sent?'Sent. It should arrive within a few seconds.':'Nothing could be sent'+(r.error?': '+r.error:'. Try turning notifications off and on again for this device.');
+  }catch(e){noteEl.textContent='Could not send: '+e.message;}});
+bDisable.addEventListener('click',async function(){
+  try{var sub=await current();if(sub){await post('/api/push/unsubscribe',{endpoint:sub.endpoint});await sub.unsubscribe();}}catch(e){}
+  box.dataset.devices=Math.max(0,parseInt(box.dataset.devices||'1',10)-1);noteEl.textContent='';update();});
+update();
+})();
+</script>"""
+
+
 def esc(x) -> str:
     return html.escape(str(x))
 
@@ -156,6 +228,8 @@ def shell(title: str, body: str, head: str = "", tail: str = "") -> str:
 <meta name="theme-color" content="#0d1824">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Leave">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="icon" href="/static/icon-192.png">
 <title>{esc(title)}</title>{head}<style>{CSS}</style></head><body><div class="wrap">{body}</div>{tail}</body></html>"""
 
 
@@ -203,6 +277,7 @@ def menu(feed_url: str) -> str:
 <p class="mute">Or copy this link into Settings, Calendar, Accounts, Add Account, Other, Add Subscribed Calendar:</p>
 <input class="url" readonly value="{esc(feed_url)}" onclick="this.select()">
 <hr>
+<a class="item" href="/settings#notifications">Notifications</a>
 <a class="item" href="/settings">All settings</a>
 <form method="post" action="/refresh"><button class="item">Refresh now</button></form>
 <form method="post" action="/logout"><button class="item">Sign out</button></form>
@@ -272,8 +347,13 @@ def dashboard(*, now: datetime, items: list, unmatched: list, updated, error: st
 # Settings
 # --------------------------------------------------------------------------- #
 def settings_page(s: dict, errors: list[str] | None, *, env_url: bool, has_url: bool,
-                  key_note: str, can_change_pw: bool) -> str:
-    g, d, w = s["general"], s["defaults"], s["wake"]
+                  key_note: str, can_change_pw: bool, push_key: str = "", devices: int = 0) -> str:
+    g, d, w, nt = s["general"], s["defaults"], s["wake"], s["notify"]
+
+    def check(name, label, on, help=""):
+        h = f"<small>{help}</small>" if help else ""
+        return (f'<label class="check"><input type="checkbox" name="{name}" value="1"{" checked" if on else ""}>'
+                f'<span>{label}{h}</span></label>')
 
     def field(label, name, value, help="", extra=""):
         h = f"<small>{help}</small>" if help else ""
@@ -345,6 +425,24 @@ def settings_page(s: dict, errors: list[str] | None, *, env_url: bool, has_url: 
 <div class="pair">{field("Time to wake up (min)", "wake_min", w["wake_min"], "From the alarm until you can start getting ready", num)}
 {field("Time to get ready (min)", "ready_min", w["ready_min"], "From starting to get ready until you walk out the door", num)}</div>
 
+<h2 id="notifications">Notifications</h2>
+<p class="lead">Push notifications to your phone. On iPhone they only work once this page is added to your Home Screen.</p>
+<div class="box" id="pushbox" data-key="{esc(push_key)}" data-devices="{devices}">
+<p id="pushstate">Checking this device…</p>
+<div><button type="button" id="pushenable" hidden>Turn on for this device</button>
+<button type="button" id="pushtest" hidden>Send a test notification</button>
+<button type="button" id="pushdisable" class="mini" hidden>Turn off for this device</button></div>
+<p class="mute" id="pushnote"></p></div>
+<div style="height:18px"></div>
+{check("n_enabled", "Send notifications", nt["enabled"], "Turn this off to pause all of them.")}
+{check("n_heads_up", "Evening reminder", nt["heads_up"], "Tells you the evening before when to set your alarm, or when to start getting ready, and when you leave.")}
+<label class="f"><span>Evening reminder time</span><input type="time" name="n_heads_up_time" value="{esc(nt['heads_up_time'])}"></label>
+{check("n_ready", "Time to start getting ready", nt["ready"], "A nudge when it is time to get ready.")}
+{check("n_leave", "Time to leave", nt["leave"], "A reminder shortly before your leave time.")}
+{field("Minutes before the leave time", "n_leave_lead", nt["leave_lead_min"], "0 sends it exactly at the leave time.", num)}
+{check("n_changes", "Leave time changed", nt["changes"], "A message when traffic or your roster moves the leave time after you were told.")}
+{field("Only if it moves by at least (min)", "n_change_min", nt["change_min"], "", num)}
+
 <h2>Traffic</h2>
 {select("Traffic source", "provider", sf.PROVIDERS, s["routing"]["provider"], key_note)}
 
@@ -369,4 +467,4 @@ def settings_page(s: dict, errors: list[str] | None, *, env_url: bool, has_url: 
 <label class="f"><span>Events to leave out of the “not recognised” list</span><textarea name="ignore" rows="3" autocapitalize="none" spellcheck="false">{esc(chr(10).join(g["ignore"]))}</textarea><small>One regular expression per line.</small></label>
 <div class="savebar"><button type="submit">Save settings</button><a href="/">Cancel</a></div>
 </form>"""
-    return shell("Settings", body, "", MOVE_JS)
+    return shell("Settings", body, "", MOVE_JS + PUSH_JS)

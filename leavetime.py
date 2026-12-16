@@ -283,6 +283,8 @@ def floor_round(dt: datetime, step: int) -> datetime:
 
 
 WAKE_DEFAULTS = {"time": "08:30", "wake_min": 15, "ready_min": 45}
+NOTIFY_DEFAULTS = {"enabled": True, "heads_up": True, "heads_up_time": "20:00", "ready": True,
+                   "leave": True, "leave_lead_min": 5, "changes": True, "change_min": 10}
 
 
 def wake_advice(leave: datetime, wake_time: str | None, wake_min: int, ready_min: int,
@@ -434,13 +436,13 @@ def load_config(path: str, apply_env: bool = True) -> dict:
     if os.path.exists(sp):
         with open(sp, encoding="utf-8") as f:
             over = json.load(f)
-        for section in ("general", "home", "routing", "roster", "defaults", "wake"):
+        for section in ("general", "home", "routing", "roster", "defaults", "wake", "notify"):
             if section in over:
                 cfg.setdefault(section, {}).update(over[section])
         if "profiles" in over:          # ordered list from the UI replaces the whole table
             cfg["profiles"] = {p["name"]: {k: v for k, v in p.items() if k != "name"}
                                for p in over["profiles"]}
-    for section in ("general", "home", "roster", "defaults", "wake"):
+    for section in ("general", "home", "roster", "defaults", "wake", "notify"):
         cfg.setdefault(section, {})
     if apply_env:                       # secrets / deployment settings from the environment win
         if os.environ.get("ROSTER_URL"):

@@ -70,6 +70,7 @@ def settings_from_cfg(cfg: dict) -> dict:
         "routing": {"provider": cfg.get("routing", {}).get("provider", "mock")},
         "defaults": {"buffer_min": d.get("buffer_min", 30), "safety_min": d.get("safety_min", 10)},
         "wake": {"time": w["time"], "wake_min": w["wake_min"], "ready_min": w["ready_min"]},
+        "notify": {**lt.NOTIFY_DEFAULTS, **cfg.get("notify", {})},
         "profiles": profiles,
     }
 
@@ -118,6 +119,14 @@ def parse_form(f: dict, keep_url: str | None):
         m = re.fullmatch(r"(\d{1,2}):(\d{2})", wake_time)
         if not (m and int(m[1]) < 24 and int(m[2]) < 60):
             errors.append("Usual wake-up time must look like 08:30.")
+
+    nt = one("n_heads_up_time")
+    if nt:
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})", nt)
+        if not (m and int(m[1]) < 24 and int(m[2]) < 60):
+            errors.append("Evening reminder time must look like 20:00.")
+    elif "n_heads_up" in f:
+        errors.append("Choose a time for the evening reminder.")
 
     ignore = [ln.strip() for ln in (f.get("ignore") or [""])[0].splitlines() if ln.strip()]
     for rx in ignore:
@@ -175,6 +184,12 @@ def parse_form(f: dict, keep_url: str | None):
         "wake": {"time": wake_time,
                  "wake_min": num("Time to wake up", one("wake_min"), 0, 600),
                  "ready_min": num("Time to get ready", one("ready_min"), 0, 600)},
+        "notify": {"enabled": "n_enabled" in f, "heads_up": "n_heads_up" in f,
+                   "heads_up_time": nt or lt.NOTIFY_DEFAULTS["heads_up_time"],
+                   "ready": "n_ready" in f, "leave": "n_leave" in f,
+                   "leave_lead_min": num("Minutes before leaving", one("n_leave_lead"), 0, 120),
+                   "changes": "n_changes" in f,
+                   "change_min": num("Change that triggers a message", one("n_change_min"), 1, 240)},
         "profiles": profiles,
     }
     if url or keep_url:

@@ -1,5 +1,3 @@
-# Automatic-Leave-From-Home-Alerts
-This is a webserver build for flight crew that can send alerts for when to leave from home using a calendar feed.
 # leavetime
 
 Reads your roster calendar, works out when to leave home using live traffic, and shows it on a
@@ -76,6 +74,26 @@ Each duty type has a name, keywords (comma separated, case doesn't matter, whole
 the title **contains** a keyword, **starts with** a keyword, or starts with a keyword and the **next word is the label**
 (so `Aanmelden KL681` shows `KL681`). Types are checked top to bottom, the first match wins.
 A custom regular expression is still available under *Custom pattern (advanced)*.
+
+## 6. Notifications
+
+Push notifications to your iPhone, no extra app or service needed. Turn them on in **Settings, Notifications**
+(also in the gear menu). They only work over **HTTPS** (your domain) and once the page is a Home Screen app:
+
+1. Open your site in **Safari** on the iPhone (iOS 16.4 or later), tap **Share**, then **Add to Home Screen**.
+2. Open **Leave** from the Home Screen. It has its own login, so sign in again.
+3. Go to Settings, Notifications, tap **Turn on for this device**, allow notifications, then **Send a test notification**.
+
+What you can receive (each can be switched off, times are adjustable):
+- **Evening reminder** at 20:00 the evening before: "Set your alarm for 03:50 tomorrow" (or "Start getting ready at 13:30").
+- **Time to start getting ready**.
+- **Time to leave**, a few minutes before the leave time.
+- **Leave time changed** when traffic or a roster change moves the leave time by 10 minutes or more after you were told.
+
+Each message is sent once, even if the server restarts. Messages that arrive too late to be useful are skipped.
+The server keeps a private key in `/data/vapid_private.pem` and the registered devices in `/data/push_subscriptions.json`.
+Set `PUBLIC_URL=https://...` (or `VAPID_SUBJECT=mailto:you@example.com`) so push services get a valid contact address.
+Notifications arrive through Apple's push service, so they carry only the short message text.
 
 ## Other notes
 
