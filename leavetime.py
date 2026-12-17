@@ -339,7 +339,26 @@ def print_plans(plans: list[Plan]):
               f"{d.profile.name:<7} {d.title}")
 
 
-def build_ics(plans: list[Plan], alarm_lead_min: int = 0, refresh_min: int = 30) -> bytes:
+def _uid(*parts: str) -> str:
+    # Stable UID so calendar apps update the event instead of duplicating it
+    return hashlib.sha1("".join(parts).encode()).hexdigest() + "@leavetime"
+
+
+def _alert(text: str, minutes_before: int = 0) -> Alarm:
+    alarm = Alarm()
+    alarm.add("ACTION", "DISPLAY")
+    alarm.add("DESCRIPTION", text)
+    alarm.add("TRIGGER", timedelta(minutes=-minutes_before))
+    return alarm
+
+
+def build_ics(plans: list[Plan], alarm_lead_min: int = 0, refresh_min: int = 30,
+              wake: dict | None = None, round_min: int = 1) -> bytes:
+    """
+    One "Leave home" event per duty. With `wake` (time, wake_min, ready_min) there is also a
+    "Wake up and get ready" event (alarm needed) or "Get ready" event (already awake),
+    running from that moment until the leave time, with an alert when it starts.
+    """
     cal = Calendar()
     cal.add("PRODID", "-//leavetime//EN")
     cal.add("VERSION", "2.0")
@@ -349,27 +368,44 @@ def build_ics(plans: list[Plan], alarm_lead_min: int = 0, refresh_min: int = 30)
     cal.add("X-PUBLISHED-TTL", f"PT{refresh_min}M")
     for pl in plans:
         d = pl.duty
+        base = f"{d.profile.name}{d.report.isoformat()}"
+
         ev = Event()
-        # Stable UID so calendar apps update the event instead of duplicating it
-        ev.add("UID", hashlib.sha1(f"{d.profile.name}{d.report.isoformat()}".encode()).hexdigest() + "@leavetime")
+        ev.add("UID", _uid(base))
         ev.add("SUMMARY", f"Leave home ({d.profile.name}: {d.ref})")
         ev.add("DTSTART", pl.leave)
         ev.add("DTEND", pl.leave + timedelta(minutes=15))
         ev.add("DTSTAMP", datetime.now(timezone.utc))
         ev.add("DESCRIPTION",
                f"Report {d.report:%H:%M} - {d.title}\nDrive estimate: {fmt_duration(pl.drive_min)}")
-        alarm = Alarm()
-        alarm.add("ACTION", "DISPLAY")
-        alarm.add("DESCRIPTION", "Leave home")
-        alarm.add("TRIGGER", timedelta(minutes=-alarm_lead_min))
-        ev.add_component(alarm)
+        ev.add_component(_alert("Leave home", alarm_lead_min))
         cal.add_component(ev)
+
+        if wake is not None:
+            adv = wake_advice(pl.leave, wake.get("time"), int(wake["wake_min"]), int(wake["ready_min"]), round_min)
+            needs_alarm = adv["kind"] == "alarm"
+            begin = adv["alarm"] if needs_alarm else adv["start"]
+            title = "Wake up and get ready" if needs_alarm else "Get ready"
+            lines = ([f"Alarm {adv['alarm']:%H:%M}"] if needs_alarm else []) + [
+                f"Start getting ready {adv['start']:%H:%M}",
+                f"Leave home {pl.leave:%H:%M}",
+                f"Report {d.report:%H:%M} - {d.title}"]
+            ev = Event()
+            ev.add("UID", _uid("ready", base))
+            ev.add("SUMMARY", f"{title} ({d.profile.name}: {d.ref})")
+            ev.add("DTSTART", begin)
+            ev.add("DTEND", max(pl.leave, begin + timedelta(minutes=5)))
+            ev.add("DTSTAMP", datetime.now(timezone.utc))
+            ev.add("DESCRIPTION", "\n".join(lines))
+            ev.add_component(_alert(title))
+            cal.add_component(ev)
     return cal.to_ical()
 
 
-def write_ics(plans: list[Plan], path: str, alarm_lead_min: int):
+def write_ics(plans: list[Plan], path: str, alarm_lead_min: int,
+              wake: dict | None = None, round_min: int = 1):
     with open(path, "wb") as f:
-        f.write(build_ics(plans, alarm_lead_min))
+        f.write(build_ics(plans, alarm_lead_min, wake=wake, round_min=round_min))
 
 
 # --------------------------------------------------------------------------- #
@@ -486,7 +522,8 @@ def main():
         for u in unmatched:
             print(f"  {u.start:%a %d %b %H:%M}  {u.title}")
     if args.ics:
-        write_ics(plans, args.ics, g.get("alarm_lead_min", 0))
+        wake = {**WAKE_DEFAULTS, **cfg.get("wake", {})} if g.get("feed_get_ready", True) else None
+        write_ics(plans, args.ics, g.get("alarm_lead_min", 0), wake, int(g.get("round_minutes", 5)))
         print(f"\nWrote {args.ics}")
 
 

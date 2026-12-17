@@ -87,7 +87,18 @@ fieldset.pcard{border:1px solid var(--line);border-radius:8px;padding:14px 16px 
 .pcard legend{font-weight:700;padding:0 6px}
 .pcard details{margin:0 0 14px;color:var(--mute)}
 .pcard details summary{cursor:pointer;margin-bottom:8px}
-.savebar{margin-top:28px;display:flex;gap:16px;align-items:center}
+.savebar{position:sticky;bottom:0;margin-top:18px;padding:12px 0 max(14px,env(safe-area-inset-bottom));background:var(--bg);
+ border-top:1px solid var(--line);display:flex;gap:16px;align-items:center;z-index:5}
+details.sect{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:0 0 12px}
+details.sect>summary{position:relative;list-style:none;cursor:pointer;padding:14px 46px 14px 16px;border-radius:10px}
+details.sect>summary::-webkit-details-marker{display:none}
+details.sect>summary::after{content:"";position:absolute;right:18px;top:50%;width:8px;height:8px;margin-top:-6px;
+ border-right:2px solid var(--mute);border-bottom:2px solid var(--mute);transform:rotate(45deg);transition:transform .15s}
+details.sect[open]>summary::after{transform:rotate(-135deg);margin-top:-2px}
+.st{display:block;font-weight:700;font-size:1.05rem}
+.ss{display:block;color:var(--mute);font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sbody{padding:16px 16px 4px;border-top:1px solid var(--line)}
+.sbody>.lead:first-child{margin-top:0}
 .errs{margin:6px 0 0;padding-left:20px}
 .lead{color:var(--mute);margin:0 0 14px}
 .check{display:flex;gap:12px;align-items:flex-start;margin:0 0 14px;cursor:pointer}
@@ -141,6 +152,12 @@ document.addEventListener('click',function(e){var b=e.target.closest('[data-move
 var c=b.closest('.pcard'),p=c.previousElementSibling,n=c.nextElementSibling;
 if(b.dataset.move==='up'&&p&&p.classList.contains('pcard'))c.parentNode.insertBefore(c,p);
 if(b.dataset.move==='down'&&n&&n.classList.contains('pcard'))c.parentNode.insertBefore(n,c);});
+</script>"""
+
+SECTION_JS = """<script>
+(function(){function go(){var id=location.hash.slice(1);if(!id)return;var el=document.getElementById(id);
+if(el&&el.tagName==='DETAILS'){el.open=true;el.scrollIntoView();}}
+window.addEventListener('hashchange',go);go();})();
 </script>"""
 
 GEAR = ('<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
@@ -272,7 +289,7 @@ def menu(feed_url: str) -> str:
     return f"""<details class="menu"><summary aria-label="Menu and settings">{GEAR}</summary>
 <div class="panel">
 <p><b>Add to your iPhone calendar</b></p>
-<p class="mute">Subscribe once and your leave times stay up to date, each with an alert.</p>
+<p class="mute">Subscribe once and your get-ready and leave times stay up to date, each with an alert.</p>
 <p><a class="btn" href="{esc(webcal)}">Subscribe in Calendar</a></p>
 <p class="mute">Or copy this link into Settings, Calendar, Accounts, Add Account, Other, Add Subscribed Calendar:</p>
 <input class="url" readonly value="{esc(feed_url)}" onclick="this.select()">
@@ -347,8 +364,17 @@ def dashboard(*, now: datetime, items: list, unmatched: list, updated, error: st
 # Settings
 # --------------------------------------------------------------------------- #
 def settings_page(s: dict, errors: list[str] | None, *, env_url: bool, has_url: bool,
-                  key_note: str, can_change_pw: bool, push_key: str = "", devices: int = 0) -> str:
+                  key_note: str, can_change_pw: bool, push_key: str = "", devices: int = 0,
+                  feed_url: str = "") -> str:
     g, d, w, nt = s["general"], s["defaults"], s["wake"], s["notify"]
+    open_all = bool(errors)          # with errors, show everything so nothing is hidden
+    num = 'inputmode="numeric" pattern="[0-9]*"'
+
+    def as_int(v) -> int:
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return 0
 
     def check(name, label, on, help=""):
         h = f"<small>{help}</small>" if help else ""
@@ -365,7 +391,10 @@ def settings_page(s: dict, errors: list[str] | None, *, env_url: bool, has_url: 
         h = f"<small>{help}</small>" if help else ""
         return f'<label class="f"><span>{label}</span><select name="{name}">{opts}</select>{h}</label>'
 
-    num = 'inputmode="numeric" pattern="[0-9]*"'
+    def section(sid, title, summary, inner):
+        return (f'<details class="sect" id="{sid}"{" open" if open_all else ""}><summary>'
+                f'<span class="st">{esc(title)}</span><span class="ss">{esc(summary)}</span></summary>'
+                f'<div class="sbody">{inner}</div></details>')
 
     def card(p):
         title = esc(p["name"]) if p["name"] else "New duty type"
@@ -399,34 +428,62 @@ def settings_page(s: dict, errors: list[str] | None, *, env_url: bool, has_url: 
                           f'type="password" placeholder="{ph}" autocomplete="off"')
 
     if can_change_pw:
-        pw = f"""<h2>Password</h2>
-<p class="lead">Leave these empty to keep your current password.</p>
+        pw = f"""<p class="lead">Leave these empty to keep your current password.</p>
 {field("Current password", "current_password", "", "", 'type="password" autocomplete="current-password"')}
 <div class="pair">{field("New password", "new_password", "", "At least 8 characters", 'type="password" autocomplete="new-password"')}
 {field("New password again", "new_password2", "", "", 'type="password" autocomplete="new-password"')}</div>"""
     else:
-        pw = ('<h2>Password</h2><p class="lead">The password is set through the LEAVETIME_PASSWORD '
-              'variable on the container. Change it there.</p>')
+        pw = ('<p class="lead">The password is set through the LEAVETIME_PASSWORD variable on the container. '
+              'Change it there.</p>')
+
+    webcal = ("webcal://" + feed_url.split("://", 1)[1]) if feed_url else ""
+    feed_box = (f'<p><a class="btn" href="{esc(webcal)}">Subscribe in Calendar</a></p>'
+                f'<label class="f"><span>Calendar link</span><input readonly value="{esc(feed_url)}" onclick="this.select()">'
+                f'<small>Anyone with this link can see your leave times, so keep it private.</small></label>') if feed_url else ""
 
     err = ""
     if errors:
         err = ('<div class="note"><b>Not saved.</b><ul class="errs">'
                + "".join(f"<li>{esc(e)}</li>" for e in errors) + "</ul></div>")
 
-    body = f"""<div class="bar"><h1>Settings</h1><a class="back" href="/">Back to dashboard</a></div>{err}
-<form method="post" action="/settings">
-<h2>You</h2>
-{field("Home address", "home", s["home"]["address"], "Where you start driving from", 'autocomplete="off"')}
-{url_field}
+    # ---- one-line summaries shown on each collapsed section ----------------------------
+    roster_state = "roster link set" if (env_url or has_url) else "no roster link yet"
+    sum_home = f"{s['home']['address'] or 'No home address'} · {roster_state}"
+    sum_wake = (f"Usual wake-up {w['time']} · " if w["time"] else "") + \
+        f"{w['wake_min']} min to wake up · {w['ready_min']} min to get ready"
+    sum_duty = ", ".join(p["name"] for p in s["profiles"]) or "None yet"
+    rounding = f"rounded to {g['round_minutes']} min" if as_int(g["round_minutes"]) > 1 else "no rounding"
+    sum_traffic = (f"{'Google Maps' if s['routing']['provider'] == 'google' else 'Test mode'} · buffer "
+                   f"{d['buffer_min']} min · safety {d['safety_min']} min · {rounding}")
+    lead = as_int(g["alarm_lead_min"])
+    sum_cal = (("Alert at the leave time" if lead == 0 else f"Alert {lead} min before leaving") +
+               " · get-ready events " + ("on" if g["feed_get_ready"] else "off"))
+    kinds_on = sum(1 for k in ("heads_up", "ready", "leave", "changes") if nt[k])
+    sum_notify = ("Paused" if not nt["enabled"] else f"{kinds_on} of 4 message types on") + \
+        f" · {devices} device{'' if devices == 1 else 's'}"
+    sum_pw = "Change your sign-in password" if can_change_pw else "Set through LEAVETIME_PASSWORD"
+    sum_adv = f"{g['timezone']} · {g['lookahead_days']} days ahead · check every {g['refresh_minutes']} min"
 
-<h2>Getting up</h2>
-<p class="lead">Used to show when to set your alarm or start getting ready before each duty.</p>
+    sections = [
+        section("home-roster", "Home and roster", sum_home,
+                field("Home address", "home", s["home"]["address"], "Where you start driving from",
+                      'autocomplete="off"') + url_field),
+        section("getting-up", "Getting up", sum_wake, f"""<p class="lead">Used to show when to set your alarm or start getting ready before each duty.</p>
 <label class="f"><span>Usual wake-up time on days off</span><input type="time" name="wake_time" value="{esc(w['time'])}"><small>Leave empty to only show when to start getting ready.</small></label>
 <div class="pair">{field("Time to wake up (min)", "wake_min", w["wake_min"], "From the alarm until you can start getting ready", num)}
-{field("Time to get ready (min)", "ready_min", w["ready_min"], "From starting to get ready until you walk out the door", num)}</div>
-
-<h2 id="notifications">Notifications</h2>
-<p class="lead">Push notifications to your phone. On iPhone they only work once this page is added to your Home Screen.</p>
+{field("Time to get ready (min)", "ready_min", w["ready_min"], "From starting to get ready until you walk out the door", num)}</div>"""),
+        section("duty-types", "Duty types", sum_duty, f"""<p class="lead">Events are checked from top to bottom and the first match wins, so keep specific types such as the simulator above general ones. Empty buffer fields use the defaults under Traffic and timing.</p>
+{cards}"""),
+        section("traffic", "Traffic and timing", sum_traffic, f"""{select("Traffic source", "provider", sf.PROVIDERS, s["routing"]["provider"], key_note)}
+<div class="pair">{field("Default buffer after driving (min)", "buffer_min", d["buffer_min"], "Parking, bus, walking to the report desk", num)}
+{field("Default safety margin (min)", "safety_min", d["safety_min"], "Extra time for traffic surprises", num)}</div>
+{select("Round times down to", "round_minutes", sf.ROUND_OPTIONS, g["round_minutes"],
+        "Applies to the leave time, the alarm and the start-getting-ready time. Rounds down so you are never late. Drive times stay exact.")}"""),
+        section("calendar", "Calendar feed", sum_cal, f"""{check("feed_get_ready", "Add get-ready events",
+        g["feed_get_ready"], "Adds a “Wake up and get ready” event (or “Get ready” when no alarm is needed) before each “Leave home” event, with an alert when it starts.")}
+{field("Leave-home alert lead time (min)", "alarm_lead_min", g["alarm_lead_min"], "Minutes before the leave time that its alert goes off. 0 alerts at the leave time.", num)}
+{feed_box}"""),
+        section("notifications", "Notifications", sum_notify, f"""<p class="lead">Push notifications to your phone. On iPhone they only work once this page is added to your Home Screen.</p>
 <div class="box" id="pushbox" data-key="{esc(push_key)}" data-devices="{devices}">
 <p id="pushstate">Checking this device…</p>
 <div><button type="button" id="pushenable" hidden>Turn on for this device</button>
@@ -441,30 +498,18 @@ def settings_page(s: dict, errors: list[str] | None, *, env_url: bool, has_url: 
 {check("n_leave", "Time to leave", nt["leave"], "A reminder shortly before your leave time.")}
 {field("Minutes before the leave time", "n_leave_lead", nt["leave_lead_min"], "0 sends it exactly at the leave time.", num)}
 {check("n_changes", "Leave time changed", nt["changes"], "A message when traffic or your roster moves the leave time after you were told.")}
-{field("Only if it moves by at least (min)", "n_change_min", nt["change_min"], "", num)}
-
-<h2>Traffic</h2>
-{select("Traffic source", "provider", sf.PROVIDERS, s["routing"]["provider"], key_note)}
-
-<h2>Timing</h2>
-<div class="pair">{field("Default buffer after driving (min)", "buffer_min", d["buffer_min"], "Parking, bus, walking to the report desk", num)}
-{field("Default safety margin (min)", "safety_min", d["safety_min"], "Extra time for traffic surprises", num)}</div>
-{field("Calendar alert lead time (min)", "alarm_lead_min", g["alarm_lead_min"], "Minutes before the leave time that the calendar alert goes off. 0 alerts at the leave time.", num)}
-{select("Round times down to", "round_minutes", sf.ROUND_OPTIONS, g["round_minutes"],
-        "Applies to the leave time, the alarm and the start-getting-ready time. Rounds down so you are never late. Drive times stay exact.")}
-
-<h2>Duty types</h2>
-<p class="lead">Events are checked from top to bottom and the first match wins, so keep specific types such as the simulator above general ones. Empty buffer fields use the defaults above.</p>
-{cards}
-
-{pw}
-
-<h2>Advanced</h2>
-{field("Timezone", "timezone", g["timezone"], "", 'autocapitalize="none"')}
+{field("Only if it moves by at least (min)", "n_change_min", nt["change_min"], "", num)}"""),
+        section("password", "Password", sum_pw, pw),
+        section("advanced", "Advanced", sum_adv, f"""{field("Timezone", "timezone", g["timezone"], "", 'autocapitalize="none"')}
 <div class="pair">{field("Days to look ahead", "lookahead_days", g["lookahead_days"], "", num)}
 {field("Roster check interval (min)", "refresh_minutes", g["refresh_minutes"], "", num)}</div>
 {select("Where the report time comes from", "time_source", sf.TIME_SOURCES, g["time_source"])}
-<label class="f"><span>Events to leave out of the “not recognised” list</span><textarea name="ignore" rows="3" autocapitalize="none" spellcheck="false">{esc(chr(10).join(g["ignore"]))}</textarea><small>One regular expression per line.</small></label>
+<label class="f"><span>Events to leave out of the “not recognised” list</span><textarea name="ignore" rows="3" autocapitalize="none" spellcheck="false">{esc(chr(10).join(g["ignore"]))}</textarea><small>One regular expression per line.</small></label>"""),
+    ]
+
+    body = f"""<div class="bar"><h1>Settings</h1><a class="back" href="/">Back to dashboard</a></div>{err}
+<form method="post" action="/settings">
+{"".join(sections)}
 <div class="savebar"><button type="submit">Save settings</button><a href="/">Cancel</a></div>
 </form>"""
-    return shell("Settings", body, "", MOVE_JS + PUSH_JS)
+    return shell("Settings", body, "", MOVE_JS + PUSH_JS + SECTION_JS)

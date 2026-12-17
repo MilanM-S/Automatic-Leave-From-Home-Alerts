@@ -40,7 +40,10 @@ You stay signed in for 60 days on that device. Too many wrong passwords block th
 ## 4. The iPhone calendar
 
 Tap the gear icon at the top right of the dashboard, then **Subscribe in Calendar**.
-Each duty becomes a "Leave home" event with an alert. Calendar subscriptions can't log in with a password,
+Each duty becomes a **"Leave home"** event with an alert, plus a **"Wake up and get ready"** event
+(when you need an alarm) or a **"Get ready"** event (when you would already be awake). That event runs from the alarm or
+the start-getting-ready time until the leave time, with an alert when it starts. You can switch the get-ready events off
+in Settings, Calendar feed. Calendar subscriptions can't log in with a password,
 so the feed uses its own secret link (shown in the same menu). Anyone with that link can see your leave times,
 so keep it private. It lives at `/<token>/leave.ics` and the token is in `/data/token`.
 
@@ -53,8 +56,11 @@ The feed asks for 15 minutes, but the dashboard is always live.
 - **Route map** with expected traffic along the route (green flowing, orange slow, red heavy). Switch between the traffic
   expected at your leave time and the traffic right now. With the Google traffic source this is the real route;
   in test mode it is a demo line. The map uses OpenStreetMap tiles and Leaflet, loaded in your browser.
-- **Settings** (gear menu, All settings): addresses, buffers, rounding, getting-up times, duty types with plain keywords,
-  traffic source, roster link and password. Changes apply immediately and are saved in `settings.json` next to `config.toml`.
+- **Settings** (gear menu, All settings) is split into collapsible sections, each with a one-line summary of its current
+  values so you can see the state without opening it: Home and roster, Getting up, Duty types, Traffic and timing,
+  Calendar feed, Notifications, Password and Advanced. The gear menu's Notifications link opens that section directly,
+  and the Save button stays at the bottom of the screen. Changes apply immediately and are saved in `settings.json`
+  next to `config.toml`.
 
 ### Alarm and getting ready
 

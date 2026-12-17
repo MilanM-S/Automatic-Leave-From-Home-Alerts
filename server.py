@@ -57,6 +57,7 @@ class State:
         self.alarm_lead = 0
         self.refresh_min = 15
         self.round_min = 5
+        self.feed_get_ready = True
         self.mock = False
         self.wake = dict(lt.WAKE_DEFAULTS)
         self.notify = dict(lt.NOTIFY_DEFAULTS)
@@ -94,6 +95,7 @@ def refresh() -> None:
             state.refresh_min = g.get("refresh_minutes", 15)
             round_min = int(g.get("round_minutes", 5))
             state.round_min = round_min
+            state.feed_get_ready = bool(g.get("feed_get_ready", True))
             w = {**lt.WAKE_DEFAULTS, **cfg.get("wake", {})}
             state.wake = {"time": w["time"] or "", "wake_min": int(w["wake_min"]), "ready_min": int(w["ready_min"])}
 
@@ -310,7 +312,8 @@ def logout():
 def feed(token: str):
     if not FEED_TOKEN or not secrets.compare_digest(token, FEED_TOKEN):
         raise HTTPException(404)
-    ics = lt.build_ics(state.plans, state.alarm_lead, state.refresh_min)
+    ics = lt.build_ics(state.plans, state.alarm_lead, state.refresh_min,
+                       state.wake if state.feed_get_ready else None, state.round_min)
     return Response(ics, media_type="text/calendar; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 
@@ -370,7 +373,7 @@ async def route_json(request: Request, mode: str = "leave"):
     return JSONResponse(data)
 
 
-def settings_context(s: dict, errors: list[str] | None) -> str:
+def settings_context(request: Request, s: dict, errors: list[str] | None) -> str:
     cfg = lt.load_config(CONFIG_PATH)
     key_env = cfg.get("routing", {}).get("api_key_env", "GOOGLE_MAPS_API_KEY")
     key_note = ("A Google Maps key is set on the container." if os.environ.get(key_env)
@@ -378,7 +381,8 @@ def settings_context(s: dict, errors: list[str] | None) -> str:
     return pages.settings_page(s, errors, env_url=bool(os.environ.get("ROSTER_URL")),
                                has_url=bool(cfg.get("roster", {}).get("url")),
                                key_note=pages.esc(key_note), can_change_pw=auth.can_change,
-                               push_key=push.public_key, devices=len(push.subs))
+                               push_key=push.public_key, devices=len(push.subs),
+                               feed_url=f"{base_url(request)}/{FEED_TOKEN}/leave.ics")
 
 
 @app.get("/settings", response_class=HTMLResponse)
@@ -389,7 +393,7 @@ def settings_get(request: Request):
         s = sf.settings_from_cfg(lt.load_config(CONFIG_PATH))
     except Exception as e:
         return HTMLResponse(f"<p>Could not read the config file: {pages.esc(e)}</p>", status_code=500)
-    return HTMLResponse(settings_context(s, None), headers={"Cache-Control": "no-cache"})
+    return HTMLResponse(settings_context(request, s, None), headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/settings")
@@ -414,7 +418,7 @@ async def settings_save(request: Request):
         elif new_pw != one("new_password2"):
             errors.append("The two new passwords are not the same.")
     if errors:
-        return HTMLResponse(settings_context(s, errors), status_code=400)
+        return HTMLResponse(settings_context(request, s, errors), status_code=400)
 
     sf.write_settings(CONFIG_PATH, s)
     if new_pw:
