@@ -6,7 +6,25 @@ import os
 import re
 from zoneinfo import ZoneInfo
 
+from zoneinfo import available_timezones
+
 import leavetime as lt
+
+_REGIONS = {"Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"}
+_tz_cache: list | None = None
+
+
+def timezone_groups() -> list[tuple[str, list[tuple[str, str]]]]:
+    """[(region, [(value, label), ...]), ...] for a grouped dropdown, e.g. Europe: Europe/Amsterdam -> Amsterdam."""
+    global _tz_cache
+    if _tz_cache is None:
+        groups: dict[str, list] = {}
+        for name in sorted(available_timezones()):
+            region, _, rest = name.partition("/")
+            if region in _REGIONS and rest:
+                groups.setdefault(region, []).append((name, rest.replace("_", " ")))
+        _tz_cache = [("UTC", [("UTC", "UTC")])] + sorted(groups.items())
+    return _tz_cache
 
 ROUND_OPTIONS = [(1, "Don't round (exact minute)"), (5, "5 minutes"), (10, "10 minutes"), (15, "15 minutes")]
 PROVIDERS = [("mock", "Test mode (simulated traffic)"), ("google", "Google Maps (real traffic)")]

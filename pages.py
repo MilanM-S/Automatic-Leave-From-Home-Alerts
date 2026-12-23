@@ -160,6 +160,28 @@ if(el&&el.tagName==='DETAILS'){el.open=true;el.scrollIntoView();}}
 window.addEventListener('hashchange',go);go();})();
 </script>"""
 
+COUNTDOWN_JS = """<script>
+(function(){
+var el=document.getElementById('countdown');if(!el)return;
+var t=Date.parse(el.dataset.leave);if(isNaN(t))return;
+var loaded=Date.now();
+function fmt(mins){
+  if(mins>=48*60)return Math.floor(mins/1440)+' days';
+  var h=Math.floor(mins/60),m=mins%60;
+  return h===0?m+' min':(m===0?h+' h':h+' h '+m+' min');}
+function tick(){
+  var ms=t-Date.now();
+  if(ms<=0){el.textContent='Leave time has passed';return;}
+  var mins=Math.floor(ms/60000);
+  el.textContent=mins<1?'in less than a minute':'in '+fmt(mins);}
+tick();setInterval(tick,10000);
+document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState!=='visible')return;
+  if(Date.now()-loaded>120000){location.reload();}else{tick();}});
+window.addEventListener('pageshow',tick);
+})();
+</script>"""
+
 GEAR = ('<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
         'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/>'
         '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 '
@@ -316,11 +338,14 @@ def dashboard(*, now: datetime, items: list, unmatched: list, updated, error: st
         first = items[0]
         p, adv = first["plan"], first["adv"]
         d = p.duty
-        sub = f"in {fmt_in(p.leave - now)}" if p.leave > now else "Leave time has passed"
+        if p.leave > now:
+            sub = "in less than a minute" if (p.leave - now) < timedelta(minutes=1) else f"in {fmt_in(p.leave - now)}"
+        else:
+            sub = "Leave time has passed"
         hero = f"""<section class="hero">
 <p class="when">{p.leave:%A %d %B}</p>
 <p class="time">{p.leave:%H:%M}</p>
-<p class="what">Leave home &middot; {sub}</p>
+<p class="what">Leave home &middot; <span id="countdown" data-leave="{p.leave.isoformat()}">{sub}</span></p>
 <p class="sub">Report {d.report:%H:%M} &middot; {esc(d.ref)} &middot; {lt.fmt_duration(p.drive_min)} drive</p>
 {alarm_block(adv)}</section>"""
         mapcard = f"""<section class="mapcard" aria-label="Route">
@@ -356,13 +381,26 @@ def dashboard(*, now: datetime, items: list, unmatched: list, updated, error: st
     body = f"""<div class="bar"><h1>Leave for work</h1>{menu(feed_url)}</div>{notes}{top}{later}{unm}
 <footer>{upd}. Traffic estimates are rechecked more often as the day gets closer.</footer>"""
     head = '<meta http-equiv="refresh" content="300">' + (LEAFLET_CSS if items else "")
-    tail = CLOSE_MENU_JS + ((LEAFLET_JS + MAP_JS) if items else "")
+    tail = CLOSE_MENU_JS + ((COUNTDOWN_JS + LEAFLET_JS + MAP_JS) if items else "")
     return shell("Leave home", body, head, tail)
 
 
 # --------------------------------------------------------------------------- #
 # Settings
 # --------------------------------------------------------------------------- #
+def tz_select(current: str) -> str:
+    groups = sf.timezone_groups()
+    known = {v for _, items in groups for v, _ in items}
+    html_ = "" if (not current or current in known) else \
+        f'<option value="{esc(current)}" selected>{esc(current)} (current)</option>'
+    for region, items in groups:
+        opts = "".join(f'<option value="{esc(v)}"{" selected" if v == current else ""}>{esc(label)}</option>'
+                       for v, label in items)
+        html_ += f'<optgroup label="{esc(region)}">{opts}</optgroup>'
+    return ('<label class="f"><span>Timezone</span><select name="timezone">' + html_ +
+            '</select><small>Used to read your roster times and to show leave times.</small></label>')
+
+
 def settings_page(s: dict, errors: list[str] | None, *, env_url: bool, has_url: bool,
                   key_note: str, can_change_pw: bool, push_key: str = "", devices: int = 0,
                   feed_url: str = "") -> str:
@@ -500,7 +538,7 @@ def settings_page(s: dict, errors: list[str] | None, *, env_url: bool, has_url: 
 {check("n_changes", "Leave time changed", nt["changes"], "A message when traffic or your roster moves the leave time after you were told.")}
 {field("Only if it moves by at least (min)", "n_change_min", nt["change_min"], "", num)}"""),
         section("password", "Password", sum_pw, pw),
-        section("advanced", "Advanced", sum_adv, f"""{field("Timezone", "timezone", g["timezone"], "", 'autocapitalize="none"')}
+        section("advanced", "Advanced", sum_adv, f"""{tz_select(g["timezone"])}
 <div class="pair">{field("Days to look ahead", "lookahead_days", g["lookahead_days"], "", num)}
 {field("Roster check interval (min)", "refresh_minutes", g["refresh_minutes"], "", num)}</div>
 {select("Where the report time comes from", "time_source", sf.TIME_SOURCES, g["time_source"])}

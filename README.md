@@ -52,13 +52,13 @@ The feed asks for 15 minutes, but the dashboard is always live.
 
 ## 5. Dashboard and settings
 
-- **Leave time** for your next duty, plus **Set alarm at** or **Start getting ready at** (see below), report time and drive time.
+- **Leave time** for your next duty with a countdown that ticks on its own (and reloads fresh data when you come back to the app after a few minutes), plus **Set alarm at** or **Start getting ready at** (see below), report time and drive time.
 - **Route map** with expected traffic along the route (green flowing, orange slow, red heavy). Switch between the traffic
   expected at your leave time and the traffic right now. With the Google traffic source this is the real route;
   in test mode it is a demo line. The map uses OpenStreetMap tiles and Leaflet, loaded in your browser.
 - **Settings** (gear menu, All settings) is split into collapsible sections, each with a one-line summary of its current
   values so you can see the state without opening it: Home and roster, Getting up, Duty types, Traffic and timing,
-  Calendar feed, Notifications, Password and Advanced. The gear menu's Notifications link opens that section directly,
+  Calendar feed, Notifications, Password and Advanced (which has the timezone dropdown). The gear menu's Notifications link opens that section directly,
   and the Save button stays at the bottom of the screen. Changes apply immediately and are saved in `settings.json`
   next to `config.toml`.
 
